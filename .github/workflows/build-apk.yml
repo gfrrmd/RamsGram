@@ -1,0 +1,75 @@
+name: Build RamsGram
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Ambil kode dari Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download source -p RamsGram-source.tar.xz
+          tar -xJf RamsGram-source.tar.xz
+          rm RamsGram-source.tar.xz
+          if [ -d patch ]; then cp -r patch/. RamsGram/; fi
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Siapkan alat dan submodule
+        working-directory: RamsGram
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build nasm yasm >/dev/null
+          echo y | sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1" --sdk_root="$ANDROID_HOME" >/dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          bash tools/ramsgram/fetch_submodules.sh
+
+      - name: Build APK
+        working-directory: RamsGram
+        env:
+          TELEGRAM_APP_ID: ${{ secrets.API_ID }}
+          TELEGRAM_APP_HASH: ${{ secrets.API_HASH }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          ALIAS_NAME: ${{ secrets.ALIAS_NAME }}
+          ALIAS_PASS: ${{ secrets.ALIAS_PASS }}
+        run: |
+          for v in TELEGRAM_APP_ID TELEGRAM_APP_HASH KEYSTORE_BASE64 KEYSTORE_PASS ALIAS_NAME ALIAS_PASS; do
+            if [ -z "${!v}" ]; then echo "::error::Secret untuk $v belum diisi"; exit 1; fi
+          done
+          echo "$KEYSTORE_BASE64" | base64 -d > TMessagesProj/release.keystore
+          set -o pipefail
+          ./gradlew TMessagesProj:assembleRelease --no-configuration-cache 2>&1 | tee ../build.log
+
+      - name: Unduhan APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: RamsGram-APK
+          path: RamsGram/TMessagesProj/build/outputs/apk/release/*.apk
+
+      - name: Ringkasan error
+        if: failure()
+        run: |
+          [ -f build.log ] && grep -nE -A3 "^e: |error:|What went wrong" build.log | head -150 > error.txt || true
+          cat error.txt 2>/dev/null || true
+
+      - name: Unduhan log error
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: log-error
+          path: error.txt
